@@ -133,6 +133,73 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="query_workouts",
+            description=(
+                "Query workout sessions. When Xiaomi omits explicit sport records, "
+                "sessions are returned as detected_activity based on sustained intensity."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"},
+                    "activity_type": {"type": "string"},
+                    "group_by_activity": {"type": "boolean"},
+                    "achieved_since": {
+                        "type": "string",
+                        "description": "Only report current records achieved on or after this date",
+                    },
+                    "min_duration_minutes": {"type": "integer", "minimum": 1},
+                },
+                "required": ["start_date", "end_date"],
+            },
+        ),
+        Tool(
+            name="summarize_workouts",
+            description="Summarize workout volume by sport or ISO week",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"},
+                    "group_by": {"type": "string", "enum": ["activity_type", "week"]},
+                },
+                "required": ["start_date", "end_date"],
+            },
+        ),
+        Tool(
+            name="get_workout_records",
+            description="Get personal workout records for a date range",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"},
+                    "activity_type": {"type": "string"},
+                },
+                "required": ["start_date", "end_date"],
+            },
+        ),
+        Tool(
+            name="compare_workout_periods",
+            description="Compare workout totals between two date ranges",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "first_start_date": {"type": "string"},
+                    "first_end_date": {"type": "string"},
+                    "second_start_date": {"type": "string"},
+                    "second_end_date": {"type": "string"},
+                },
+                "required": [
+                    "first_start_date",
+                    "first_end_date",
+                    "second_start_date",
+                    "second_end_date",
+                ],
+            },
+        ),
+        Tool(
             name="get_data_coverage",
             description="Get data coverage",
             inputSchema={
@@ -160,6 +227,14 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
             result = await _handle_query_heart_rate(arguments)
         elif name == "query_body_measurements":
             result = await _handle_query_body_measurements(arguments)
+        elif name == "query_workouts":
+            result = await _handle_query_workouts(arguments)
+        elif name == "summarize_workouts":
+            result = await _handle_summarize_workouts(arguments)
+        elif name == "get_workout_records":
+            result = await _handle_get_workout_records(arguments)
+        elif name == "compare_workout_periods":
+            result = await _handle_compare_workout_periods(arguments)
         elif name == "get_data_coverage":
             result = await _handle_get_data_coverage(arguments)
         else:
@@ -200,6 +275,7 @@ async def _handle_sync_data(arguments: dict) -> dict:
     if not sync_service:
         return {"status": "error", "error": "Sync service not initialized"}
     data_types = arguments.get("data_types") or sync_service.adapter.get_available_data_types()
+    records_before = _workout_record_snapshot() if "workouts" in data_types else {}
     sync_id = str(uuid.uuid4())
     started_at = datetime.utcnow()
     total_added = 0
@@ -221,6 +297,7 @@ async def _handle_sync_data(arguments: dict) -> dict:
         except Exception as e:
             logger.error(f"Failed to sync {data_type}: {e}")
     finished_at = datetime.utcnow()
+    records_after = _workout_record_snapshot() if "workouts" in types_synced else {}
     return {
         "status": "ok",
         "sync_id": sync_id,
@@ -230,7 +307,35 @@ async def _handle_sync_data(arguments: dict) -> dict:
         "records_updated": total_updated,
         "records_skipped": total_skipped,
         "data_types_synced": types_synced,
+        "new_personal_records": _new_workout_records(records_before, records_after),
     }
+
+
+def _workout_record_snapshot() -> dict[str, dict[str, dict[str, Any]]]:
+    """Capture the current all-time record holders by activity."""
+    if not query_service:
+        return {}
+    result = query_service.get_workout_records("1900-01-01", "2100-12-31", group_by_activity=True)
+    return result.get("records_by_activity", {})
+
+
+def _new_workout_records(
+    before: dict[str, dict[str, dict[str, Any]]],
+    after: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Return record holders that changed as a result of synchronization."""
+    new_records = {}
+    for sport, sport_records in after.items():
+        changed = {}
+        for label, record in sport_records.items():
+            previous = before.get(sport, {}).get(label)
+            previous_id = previous.get("workout", {}).get("workout_id") if previous else None
+            current_id = record.get("workout", {}).get("workout_id")
+            if previous_id != current_id:
+                changed[label] = record
+        if changed:
+            new_records[sport] = changed
+    return new_records
 
 
 async def _handle_get_profile() -> dict:
@@ -302,6 +407,48 @@ async def _handle_query_body_measurements(arguments: dict) -> dict:
     return QueryResponse(
         status="ok", source="cache", data={"measurements": measurements, "count": len(measurements)}
     ).model_dump()
+
+
+async def _handle_query_workouts(arguments: dict) -> dict:
+    if not query_service:
+        return {"status": "error", "error": "Query service not initialized"}
+    workouts = query_service.get_workouts(
+        start_date=arguments["start_date"],
+        end_date=arguments["end_date"],
+        activity_types=[arguments["activity_type"]] if arguments.get("activity_type") else None,
+        min_duration=arguments.get("min_duration_minutes"),
+    )
+    return QueryResponse(
+        status="ok", source="cache", data={"workouts": workouts, "count": len(workouts)}
+    ).model_dump()
+
+
+async def _handle_summarize_workouts(arguments: dict) -> dict:
+    data = query_service.summarize_workouts(
+        arguments["start_date"], arguments["end_date"], arguments.get("group_by", "activity_type")
+    )
+    return QueryResponse(status="ok", source="cache", data=data).model_dump()
+
+
+async def _handle_get_workout_records(arguments: dict) -> dict:
+    data = query_service.get_workout_records(
+        arguments["start_date"],
+        arguments["end_date"],
+        arguments.get("activity_type"),
+        arguments.get("group_by_activity", False),
+        arguments.get("achieved_since"),
+    )
+    return QueryResponse(status="ok", source="cache", data=data).model_dump()
+
+
+async def _handle_compare_workout_periods(arguments: dict) -> dict:
+    data = query_service.compare_workout_periods(
+        arguments["first_start_date"],
+        arguments["first_end_date"],
+        arguments["second_start_date"],
+        arguments["second_end_date"],
+    )
+    return QueryResponse(status="ok", source="cache", data=data).model_dump()
 
 
 async def _handle_get_data_coverage(arguments: dict) -> dict:

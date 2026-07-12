@@ -6,7 +6,7 @@ import os
 import struct
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -213,6 +213,43 @@ class MiFitnessCloudAdapter(DataAdapter):
 
         return items
 
+    async def _fetch_sport_records(self, start_date: str, end_date: str) -> list[dict]:
+        base_url = (
+            "https://hlth.io.mi.com"
+            if self.region in ("", "cn")
+            else f"https://{self.region}.hlth.io.mi.com"
+        )
+        range_start = datetime.fromisoformat(start_date)
+        range_end = datetime.fromisoformat(end_date)
+        records: list[dict] = []
+
+        # Xiaomi rejects large time windows and limits each page to 20 records.
+        chunk_start = range_start
+        while chunk_start <= range_end:
+            chunk_end = min(chunk_start + timedelta(days=29), range_end)
+            next_key = ""
+            while True:
+                payload = {
+                    "category": "",
+                    "start_time": int(chunk_start.replace(tzinfo=UTC).timestamp()),
+                    "end_time": int(
+                        chunk_end.replace(hour=23, minute=59, second=59, tzinfo=UTC).timestamp()
+                    ),
+                    "reverse": True,
+                    "next_key": next_key,
+                    "limit": 20,
+                }
+                result = await self._request(
+                    base_url, "/app/v1/data/get_sport_records_by_time", payload
+                )
+                records.extend(result.get("sport_records", []))
+                if not result.get("has_more") or not result.get("next_key"):
+                    break
+                next_key = str(result["next_key"])
+            chunk_start = chunk_end + timedelta(days=1)
+
+        return records
+
     async def _discover_region(self, preferred_region: str) -> str:
         candidates = [preferred_region] + [
             region for region in KNOWN_REGIONS if region != preferred_region
@@ -241,6 +278,11 @@ class MiFitnessCloudAdapter(DataAdapter):
                     types.append(data_type)
             except Exception:
                 continue
+        try:
+            if await self._fetch_key("intensity", "2025-04-01", "2025-05-31"):
+                types.append("workouts")
+        except Exception:
+            pass
         return types
 
     def _record_datetime(self, item: dict) -> datetime:
@@ -321,8 +363,160 @@ class MiFitnessCloudAdapter(DataAdapter):
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> AsyncIterator[Workout]:
-        if False:
+        if not self.is_connected() or not start_date or not end_date:
+            return
             yield
+
+        sport_records = await self._fetch_sport_records(start_date, end_date)
+        if sport_records:
+            for record in sport_records:
+                payload = self._parse_value(record)
+                start_ts = int(payload.get("start_time", record.get("time", 0)))
+                end_ts = int(payload.get("end_time", start_ts))
+                zone_offset = int(record.get("zone_offset", 0))
+                duration_seconds = int(payload.get("duration", max(0, end_ts - start_ts)))
+                sid = str(record.get("sid", "unknown"))
+                activity_type = str(record.get("key") or record.get("category") or "unknown")
+                metric_keys = (
+                    "avg_speed",
+                    "max_speed",
+                    "avg_cadence",
+                    "max_cadence",
+                    "min_hrm",
+                    "train_effect",
+                    "anaerobic_train_effect",
+                    "train_load",
+                    "train_load_level",
+                    "recover_time",
+                    "vo2_max",
+                    "rise_height",
+                    "fall_height",
+                    "vitality",
+                    "hrm_warm_up_duration",
+                    "hrm_fat_burning_duration",
+                    "hrm_aerobic_duration",
+                    "hrm_anaerobic_duration",
+                    "hrm_extreme_duration",
+                )
+                extended_metrics = {
+                    key: payload[key] for key in metric_keys if payload.get(key) is not None
+                }
+
+                yield Workout(
+                    id=f"mi_fitness_workout_{sid}_{start_ts}",
+                    provider="mi_fitness",
+                    source_type="cloud_session",
+                    source_record_id=f"{sid}:{start_ts}:{activity_type}",
+                    user_id=self.user_id or "unknown",
+                    device_id=None if sid == "unknown" else sid,
+                    timezone=str(record.get("zone_name") or "UTC"),
+                    workout_id=f"{sid}_{start_ts}_{activity_type}",
+                    activity_type=activity_type,
+                    sport_category=str(record.get("category") or "") or None,
+                    start_at=datetime.fromtimestamp(start_ts + zone_offset, tz=UTC).replace(
+                        tzinfo=None
+                    ),
+                    end_at=datetime.fromtimestamp(end_ts + zone_offset, tz=UTC).replace(
+                        tzinfo=None
+                    ),
+                    duration_minutes=max(1, round(duration_seconds / 60)),
+                    distance_m=self._optional_float(payload.get("distance")),
+                    calories_kcal=self._optional_float(payload.get("calories")),
+                    avg_heart_rate_bpm=self._optional_int(payload.get("avg_hrm")),
+                    max_heart_rate_bpm=self._optional_int(payload.get("max_hrm")),
+                    avg_pace_sec_per_km=self._optional_float(payload.get("avg_pace")),
+                    max_pace_sec_per_km=self._optional_float(payload.get("max_pace")),
+                    total_steps=self._optional_int(payload.get("steps")),
+                    extended_metrics=extended_metrics,
+                    raw_payload=payload,
+                )
+            return
+
+        intensity_records = await self._fetch_key("intensity", start_date, end_date)
+        if not intensity_records:
+            return
+
+        timestamps = sorted(
+            {int(item.get("time", 0)) for item in intensity_records if item.get("time")}
+        )
+        sessions: list[list[int]] = []
+        for timestamp in timestamps:
+            if not sessions or timestamp - sessions[-1][-1] > 120:
+                sessions.append([timestamp])
+            else:
+                sessions[-1].append(timestamp)
+
+        # Short bursts are more likely to be ordinary movement than workouts.
+        sessions = [session for session in sessions if session[-1] - session[0] >= 9 * 60]
+        if not sessions:
+            return
+
+        steps_records, calorie_records, heart_rate_records = await asyncio.gather(
+            self._fetch_key("steps", start_date, end_date),
+            self._fetch_key("calories", start_date, end_date),
+            self._fetch_key("heart_rate", start_date, end_date),
+        )
+
+        def records_between(records: list[dict], start: int, end: int) -> list[dict]:
+            return [item for item in records if start <= int(item.get("time", 0)) <= end]
+
+        for session in sessions:
+            start_ts = session[0]
+            end_ts = session[-1] + 60
+            first_marker = next(
+                item for item in intensity_records if int(item.get("time", 0)) == start_ts
+            )
+            zone_offset = int(first_marker.get("zone_offset", 0))
+            step_items = records_between(steps_records, start_ts, end_ts)
+            calorie_items = records_between(calorie_records, start_ts, end_ts)
+            hr_items = records_between(heart_rate_records, start_ts, end_ts)
+
+            total_steps = 0
+            distance_m = 0.0
+            step_calories = 0.0
+            for item in step_items:
+                payload = self._parse_value(item)
+                total_steps += int(payload.get("steps", 0))
+                distance_m += float(payload.get("distance", 0))
+                step_calories += float(payload.get("calories", 0))
+
+            calories_kcal = sum(
+                float(self._parse_value(item).get("calories", 0)) for item in calorie_items
+            )
+            if not calories_kcal:
+                calories_kcal = step_calories
+
+            bpm_values = []
+            for item in hr_items:
+                bpm = int(self._parse_value(item).get("bpm", 0))
+                if bpm > 0:
+                    bpm_values.append(bpm)
+
+            duration_seconds = max(60, end_ts - start_ts)
+            avg_pace = duration_seconds / (distance_m / 1000) if distance_m > 0 else None
+
+            yield Workout(
+                id=f"mi_fitness_detected_workout_{start_ts}",
+                provider="mi_fitness",
+                source_type="cloud_session",
+                source_record_id=f"intensity:{start_ts}",
+                user_id=self.user_id or "unknown",
+                workout_id=f"detected_{start_ts}",
+                activity_type="detected_activity",
+                start_at=datetime.fromtimestamp(start_ts + zone_offset, tz=UTC).replace(
+                    tzinfo=None
+                ),
+                end_at=datetime.fromtimestamp(end_ts + zone_offset, tz=UTC).replace(tzinfo=None),
+                duration_minutes=max(1, round(duration_seconds / 60)),
+                distance_m=distance_m or None,
+                calories_kcal=calories_kcal or None,
+                avg_heart_rate_bpm=(
+                    round(sum(bpm_values) / len(bpm_values)) if bpm_values else None
+                ),
+                max_heart_rate_bpm=max(bpm_values) if bpm_values else None,
+                avg_pace_sec_per_km=avg_pace,
+                total_steps=total_steps or None,
+            )
 
     async def iter_body_measurements(
         self,

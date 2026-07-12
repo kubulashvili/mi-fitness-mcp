@@ -1,5 +1,6 @@
 """Query service for retrieving data from database."""
 
+import json
 from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import Any
@@ -217,6 +218,7 @@ class QueryService:
                 {
                     "workout_id": record["workout_id"],
                     "activity_type": record["activity_type"],
+                    "sport_category": record.get("sport_category"),
                     "start_at": record["start_at"],
                     "end_at": record["end_at"],
                     "duration_minutes": record["duration_minutes"],
@@ -227,10 +229,164 @@ class QueryService:
                     "avg_pace_sec_per_km": record.get("avg_pace_sec_per_km"),
                     "max_pace_sec_per_km": record.get("max_pace_sec_per_km"),
                     "total_steps": record.get("total_steps"),
+                    "extended_metrics": (
+                        json.loads(record["extended_metrics"])
+                        if record.get("extended_metrics")
+                        else {}
+                    ),
                 }
             )
 
         return workouts
+
+    def summarize_workouts(
+        self, start_date: str, end_date: str, group_by: str = "activity_type"
+    ) -> dict[str, Any]:
+        """Aggregate workout volume for a date range."""
+        workouts = self.get_workouts(start_date, end_date)
+        groups: dict[str, dict[str, Any]] = {}
+        for workout in workouts:
+            if group_by == "week":
+                date = datetime.fromisoformat(str(workout["start_at"]))
+                year, week, _ = date.isocalendar()
+                key = f"{year}-W{week:02d}"
+            else:
+                key = workout["activity_type"]
+            group = groups.setdefault(
+                key,
+                {
+                    "workout_count": 0,
+                    "duration_minutes": 0,
+                    "distance_m": 0.0,
+                    "calories_kcal": 0.0,
+                },
+            )
+            group["workout_count"] += 1
+            group["duration_minutes"] += workout["duration_minutes"] or 0
+            group["distance_m"] += workout["distance_m"] or 0
+            group["calories_kcal"] += workout["calories_kcal"] or 0
+
+        totals = {
+            "workout_count": len(workouts),
+            "duration_minutes": sum(w["duration_minutes"] or 0 for w in workouts),
+            "distance_m": sum(w["distance_m"] or 0 for w in workouts),
+            "calories_kcal": sum(w["calories_kcal"] or 0 for w in workouts),
+        }
+        return {"start_date": start_date, "end_date": end_date, "totals": totals, "groups": groups}
+
+    def get_workout_records(
+        self,
+        start_date: str,
+        end_date: str,
+        activity_type: str | None = None,
+        group_by_activity: bool = False,
+        achieved_since: str | None = None,
+    ) -> dict[str, Any]:
+        """Return personal best workouts, optionally separated by activity."""
+        workouts = self.get_workouts(
+            start_date,
+            end_date,
+            activity_types=[activity_type] if activity_type else None,
+        )
+
+        def calculate(items: list[dict[str, Any]], sport: str | None = None) -> dict[str, Any]:
+            metrics = {
+                "longest_duration": ("duration_minutes", max),
+                "longest_distance": ("distance_m", max),
+                "most_calories": ("calories_kcal", max),
+                "highest_avg_heart_rate": ("avg_heart_rate_bpm", max),
+            }
+            if sport and any(token in sport for token in ("running", "walking", "hiking")):
+                metrics["fastest_avg_pace"] = ("avg_pace_sec_per_km", min)
+
+            result = {}
+            for label, (field, selector) in metrics.items():
+                candidates = [w for w in items if (w.get(field) or 0) > 0]
+                if label == "fastest_avg_pace":
+                    minimum_pace = 120 if "running" in (sport or "") else 180
+                    candidates = [
+                        w
+                        for w in candidates
+                        if w[field] >= minimum_pace
+                        and (w.get("distance_m") or 0) >= 1000
+                        and (w.get("duration_minutes") or 0) >= 5
+                    ]
+                if candidates:
+                    winner = selector(candidates, key=lambda workout: workout[field])
+                    result[label] = {"value": winner[field], "workout": winner}
+
+            speed_limits = {
+                "outdoor_walking": 20,
+                "outdoor_hiking": 25,
+                "outdoor_running": 45,
+                "outdoor_riding": 120,
+            }
+            speed_limit = speed_limits.get(sport or "")
+            speed_candidates = (
+                [
+                    w
+                    for w in items
+                    if 0 < (w.get("extended_metrics", {}).get("max_speed") or 0) <= speed_limit
+                ]
+                if speed_limit
+                else []
+            )
+            if speed_candidates:
+                winner = max(
+                    speed_candidates,
+                    key=lambda workout: workout["extended_metrics"]["max_speed"],
+                )
+                result["highest_max_speed"] = {
+                    "value": winner["extended_metrics"]["max_speed"],
+                    "workout": winner,
+                }
+            return result
+
+        records = calculate(workouts, activity_type)
+        response: dict[str, Any] = {
+            "start_date": start_date,
+            "end_date": end_date,
+            "records": records,
+        }
+        if group_by_activity:
+            activities = sorted({w["activity_type"] for w in workouts})
+            response["records_by_activity"] = {
+                sport: calculate([w for w in workouts if w["activity_type"] == sport], sport)
+                for sport in activities
+            }
+        if achieved_since:
+            pools = response.get("records_by_activity", {"all_activities": records})
+            response["new_records"] = {
+                sport: {
+                    label: record
+                    for label, record in sport_records.items()
+                    if str(record["workout"]["start_at"])[:10] >= achieved_since
+                }
+                for sport, sport_records in pools.items()
+            }
+            response["new_records"] = {
+                sport: values for sport, values in response["new_records"].items() if values
+            }
+        return response
+
+    def compare_workout_periods(
+        self,
+        first_start_date: str,
+        first_end_date: str,
+        second_start_date: str,
+        second_end_date: str,
+    ) -> dict[str, Any]:
+        """Compare total workout volume between two periods."""
+        first = self.summarize_workouts(first_start_date, first_end_date)["totals"]
+        second = self.summarize_workouts(second_start_date, second_end_date)["totals"]
+        changes = {}
+        for metric in first:
+            delta = second[metric] - first[metric]
+            changes[metric] = {
+                "absolute": delta,
+                "percent": round(delta / first[metric] * 100, 1) if first[metric] else None,
+            }
+        return {"first_period": first, "second_period": second, "changes": changes}
 
     def get_body_measurements(
         self,
