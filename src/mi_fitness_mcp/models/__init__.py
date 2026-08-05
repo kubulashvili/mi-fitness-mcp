@@ -58,7 +58,9 @@ class Workout(BaseEntity):
     """Workout/exercise session."""
 
     workout_id: str = Field(description="Unique workout ID")
+    local_date: str | None = Field(None, description="Local calendar date at workout start")
     activity_type: str = Field(description="Type of activity (running, cycling, etc.)")
+    sport_category: str | None = Field(None, description="Official Xiaomi sport category")
     start_at: datetime = Field(description="Workout start time")
     end_at: datetime = Field(description="Workout end time")
     duration_minutes: int = Field(ge=0, description="Duration in minutes")
@@ -69,12 +71,20 @@ class Workout(BaseEntity):
     avg_pace_sec_per_km: float | None = Field(None, ge=0, description="Average pace")
     max_pace_sec_per_km: float | None = Field(None, ge=0, description="Maximum pace")
     total_steps: int | None = Field(None, ge=0, description="Steps during workout")
+    extended_metrics: dict[str, Any] = Field(
+        default_factory=dict, description="Additional Xiaomi workout metrics"
+    )
+    raw_payload: dict[str, Any] = Field(
+        default_factory=dict, description="Original Xiaomi sport record"
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Provider metadata")
 
 
 class BodyMeasurement(BaseEntity):
     """Body composition measurement (from smart scale)."""
 
     timestamp: datetime = Field(description="Measurement time")
+    local_date: str | None = Field(None, description="Measurement date in the source timezone")
     weight_kg: float = Field(gt=0, description="Weight in kilograms")
     bmi: float | None = Field(None, gt=0, description="Body mass index")
     body_fat_pct: float | None = Field(None, ge=0, le=100, description="Body fat percentage")
@@ -90,10 +100,12 @@ class HeartRateSample(BaseEntity):
     """Heart rate measurement."""
 
     timestamp: datetime = Field(description="Measurement time")
+    local_date: str | None = Field(None, description="Measurement date in the source timezone")
     bpm: int = Field(ge=0, description="Heart rate in beats per minute")
     sample_type: Literal["resting", "active", "passive", "workout"] = Field(
         default="passive", description="Type of measurement"
     )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Provider metadata")
 
 
 class SpO2Sample(BaseEntity):

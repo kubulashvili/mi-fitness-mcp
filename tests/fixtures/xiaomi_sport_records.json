@@ -1,0 +1,15 @@
+{
+  "sport_records": [
+    {
+      "sid": "device-1",
+      "category": "running",
+      "key": "outdoor_running",
+      "time": 1743501600,
+      "zone_offset": 7200,
+      "zone_name": "Europe/Berlin",
+      "value": "{\"start_time\":1743501600,\"end_time\":1743505200,\"duration\":3600,\"distance\":10000,\"calories\":650,\"steps\":11200,\"avg_hrm\":152,\"max_hrm\":181,\"avg_pace\":360,\"max_pace\":285,\"avg_speed\":2.78,\"max_speed\":5.2,\"avg_cadence\":174,\"max_cadence\":192,\"min_hrm\":88,\"train_effect\":3.8,\"anaerobic_train_effect\":1.7,\"train_load\":132,\"train_load_level\":3,\"recover_time\":64800,\"vo2_max\":51,\"rise_height\":124,\"fall_height\":119,\"vitality\":18,\"hrm_warm_up_duration\":300,\"hrm_fat_burning_duration\":600,\"hrm_aerobic_duration\":1800,\"hrm_anaerobic_duration\":750,\"hrm_extreme_duration\":150}"
+    }
+  ],
+  "has_more": false,
+  "next_key": ""
+}

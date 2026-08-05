@@ -1,0 +1,303 @@
+[
+  {
+    "name": "get_connection_status",
+    "description": "Check connection status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "sync_data",
+    "description": "Synchronize Mi Fitness data",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "data_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "daily_activity",
+              "heart_rate",
+              "body_measurements",
+              "workouts"
+            ]
+          }
+        },
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "force_full_sync": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_profile",
+    "description": "Get user profile information",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "get_daily_summary",
+    "description": "Get daily activity summary",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "query_metric_series",
+    "description": "Query metric series",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "metric": {
+          "type": "string",
+          "enum": [
+            "steps",
+            "distance_m",
+            "active_kcal",
+            "weight_kg"
+          ]
+        },
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "aggregation": {
+          "type": "string",
+          "enum": [
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "latest"
+          ]
+        }
+      },
+      "required": [
+        "metric",
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "query_heart_rate",
+    "description": "Query heart rate samples",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "sample_type": {
+          "type": "string",
+          "enum": [
+            "resting",
+            "active",
+            "passive",
+            "workout"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "query_body_measurements",
+    "description": "Query body measurements",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "weight_kg",
+              "bmi",
+              "body_fat_pct",
+              "muscle_mass_kg",
+              "water_pct"
+            ]
+          }
+        },
+        "latest_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "query_workouts",
+    "description": "Query official Xiaomi workout sessions",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "activity_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_duration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_distance_km": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "summarize_workouts",
+    "description": "Summarize workout volume by sport or ISO week",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "group_by": {
+          "type": "string",
+          "enum": [
+            "activity_type",
+            "week"
+          ]
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "get_workout_records",
+    "description": "Get personal workout records for a date range",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "activity_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "compare_workout_periods",
+    "description": "Compare workout totals between two date ranges",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "first_start_date": {
+          "type": "string"
+        },
+        "first_end_date": {
+          "type": "string"
+        },
+        "second_start_date": {
+          "type": "string"
+        },
+        "second_end_date": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "first_start_date",
+        "first_end_date",
+        "second_start_date",
+        "second_end_date"
+      ]
+    }
+  },
+  {
+    "name": "get_data_coverage",
+    "description": "Get data coverage",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "data_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+]

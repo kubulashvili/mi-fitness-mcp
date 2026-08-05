@@ -5,12 +5,21 @@ import hashlib
 import json
 import os
 import random
-import struct
+import re
+import sys
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
+from mi_fitness_mcp.adapters.xiaomi_crypto import (
+    generate_nonce,
+    generate_signed_nonce,
+    rc4_crypt,
+    serialize_encrypted_form,
+)
+from mi_fitness_mcp.auth import mask_account_id
 
 LOGIN_PREFIX = b"&&&START&&&"
 DEFAULT_KEYS = [
@@ -32,10 +41,8 @@ DEFAULT_REGIONS = ["cn", "de", "i2", "ru", "sg", "us"]
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="probe_mifitness")
     parser.add_argument("--username")
-    parser.add_argument("--password")
-    parser.add_argument("--token")
     parser.add_argument("--user-id")
-    parser.add_argument("--pass-token")
+    parser.add_argument("--pass-token-stdin", action="store_true")
     parser.add_argument("--start-date", default="2025-04-01")
     parser.add_argument("--end-date", default="2025-05-31")
     parser.add_argument("--regions", nargs="*", default=DEFAULT_REGIONS)
@@ -47,55 +54,11 @@ def md5_upper(text: str) -> str:
     return hashlib.md5(text.encode()).hexdigest().upper()
 
 
-def read_login_payload(text: str) -> dict:
+def read_login_payload(text: str) -> dict[str, Any]:
     body = text.encode()
     if not body.startswith(LOGIN_PREFIX):
         raise RuntimeError("unexpected Xiaomi login response")
     return json.loads(body[len(LOGIN_PREFIX):].decode())
-
-
-def rc4_crypt(key: bytes, payload: bytes) -> bytes:
-    s = list(range(256))
-    j = 0
-    key_len = len(key)
-    for i in range(256):
-        j = (j + s[i] + key[i % key_len]) % 256
-        s[i], s[j] = s[j], s[i]
-    i = 0
-    j = 0
-
-    def next_byte() -> int:
-        nonlocal i, j
-        i = (i + 1) % 256
-        j = (j + s[i]) % 256
-        s[i], s[j] = s[j], s[i]
-        return s[(s[i] + s[j]) % 256]
-
-    for _ in range(1024):
-        next_byte()
-
-    out = bytearray()
-    for b in payload:
-        out.append(b ^ next_byte())
-    return bytes(out)
-
-
-def gen_nonce() -> bytes:
-    raw = bytearray(os.urandom(8))
-    raw.extend(struct.pack(">I", int(datetime.now().timestamp() // 60)))
-    return bytes(raw)
-
-
-def gen_signed_nonce(ssecurity: bytes, nonce: bytes) -> bytes:
-    return hashlib.sha256(ssecurity + nonce).digest()
-
-
-def gen_signature(method: str, path: str, values: dict[str, str], signed_nonce: bytes) -> str:
-    base = method + "&" + path + "&data=" + values["data"]
-    if "rc4_hash__" in values:
-        base += "&rc4_hash__=" + values["rc4_hash__"]
-    base += "&" + base64.b64encode(signed_nonce).decode()
-    return base64.b64encode(hashlib.sha1(base.encode()).digest()).decode()
 
 
 class MiFitnessProbe:
@@ -138,12 +101,14 @@ class MiFitnessProbe:
         self.user_id = int(payload["userId"])
         self.service_login3(payload["location"])
 
-    def service_login(self) -> dict:
+    def service_login(self) -> dict[str, Any]:
         response = self.client.get(f"https://account.xiaomi.com/pass/serviceLogin?_json=true&sid={self.sid}")
         response.raise_for_status()
         return read_login_payload(response.text)
 
-    def service_login2(self, info: dict, username: str, password: str) -> dict:
+    def service_login2(
+        self, info: dict[str, Any], username: str, password: str
+    ) -> dict[str, Any]:
         form = {
             "_json": "true",
             "hash": md5_upper(password),
@@ -189,18 +154,14 @@ class MiFitnessProbe:
             cookie_parts.append(value.split(";", 1)[0])
         self.cookies = "; ".join(cookie_parts)
 
-    def request(self, base_url: str, api_path: str, params: dict) -> dict:
-        form = {"data": json.dumps(params, separators=(",", ":"))}
-        nonce = gen_nonce()
-        signed_nonce = gen_signed_nonce(self.ssecurity, nonce)
-        form["rc4_hash__"] = gen_signature("POST", api_path, form, signed_nonce)
-
-        encrypted = {}
-        for key, value in form.items():
-            encrypted[key] = base64.b64encode(rc4_crypt(signed_nonce, value.encode())).decode()
-
-        encrypted["signature"] = gen_signature("POST", api_path, encrypted, signed_nonce)
-        encrypted["_nonce"] = base64.b64encode(nonce).decode()
+    def request(
+        self, base_url: str, api_path: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        nonce = generate_nonce()
+        signed_nonce = generate_signed_nonce(self.ssecurity, nonce)
+        content = serialize_encrypted_form(
+            "POST", api_path, params, self.ssecurity, nonce
+        )
 
         response = self.client.post(
             base_url + api_path,
@@ -208,7 +169,7 @@ class MiFitnessProbe:
                 "Cookie": self.cookies,
                 "Content-Type": "application/x-www-form-urlencoded",
             },
-            content=urlencode(encrypted),
+            content=content,
         )
         response.raise_for_status()
         plaintext = rc4_crypt(signed_nonce, base64.b64decode(response.text))
@@ -221,10 +182,12 @@ class MiFitnessProbe:
 def region_base(region: str) -> str:
     if region in ("", "cn"):
         return "https://hlth.io.mi.com"
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", region):
+        raise ValueError("region must be a single lowercase hostname label")
     return f"https://{region}.hlth.io.mi.com"
 
 
-def sample_view(items: list[dict]) -> str:
+def sample_view(items: list[dict[str, Any]]) -> str:
     if not items:
         return "[]"
     return json.dumps(items[:2], ensure_ascii=False)[:700]
@@ -233,14 +196,25 @@ def sample_view(items: list[dict]) -> str:
 def run_probe(args: argparse.Namespace) -> None:
     probe = MiFitnessProbe()
 
-    if args.token or (args.user_id and args.pass_token):
-        probe.login_with_token(token=args.token, user_id=args.user_id, pass_token=args.pass_token)
+    user_id = args.user_id or os.environ.get("MI_FITNESS_USER_ID")
+    if user_id:
+        if args.pass_token_stdin:
+            pass_token = sys.stdin.readline().rstrip("\r\n")
+        else:
+            pass_token = os.environ.get("MI_FITNESS_PASS_TOKEN") or getpass.getpass(
+                "Xiaomi passToken: "
+            )
+        if not pass_token:
+            raise RuntimeError("token login requires pass_token")
+        probe.login_with_token(user_id=user_id, pass_token=pass_token)
     else:
-        username = args.username or input("Xiaomi login (email/phone): ").strip()
-        password = args.password or getpass.getpass("Xiaomi password: ")
+        username = args.username or os.environ.get("MI_FITNESS_USERNAME")
+        if not username:
+            username = input("Xiaomi login (email/phone): ").strip()
+        password = getpass.getpass("Xiaomi password: ")
         probe.login(username, password)
 
-    print(f"login ok: user_id={probe.user_id}")
+    print(f"login ok: user_id={mask_account_id(str(probe.user_id))}")
 
     for region in args.regions:
         base = region_base(region)

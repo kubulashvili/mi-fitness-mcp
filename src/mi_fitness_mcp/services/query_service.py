@@ -1,5 +1,6 @@
 """Query service for retrieving data from database."""
 
+import json
 from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import Any
@@ -60,32 +61,63 @@ class QueryService:
         aggregation: str = "sum",
     ) -> list[dict[str, Any]]:
         """Get time series for a metric."""
-        summaries = self.get_daily_summaries(start_date, end_date)
+        if metric == "weight_kg":
+            records = self.get_body_measurements(start_date, end_date, metrics=[metric])
+            date_field = "local_date"
+        else:
+            records = self.get_daily_summaries(start_date, end_date)
+            date_field = "date"
 
         series = []
-        for summary in summaries:
-            value = summary.get(metric)
+        for record in records:
+            value = record.get(metric)
             if value is not None:
                 series.append(
                     {
-                        "date": summary["date"],
+                        "date": str(record.get(date_field) or record["timestamp"])[:10],
                         "value": value,
                     }
                 )
 
         # Apply aggregation if needed
-        if granularity == "week":
+        if granularity == "day":
+            series = self._aggregate_by_day(series, aggregation)
+        elif granularity == "week":
             series = self._aggregate_by_week(series, aggregation)
         elif granularity == "month":
             series = self._aggregate_by_month(series, aggregation)
 
         return series
 
+    def _aggregate_by_day(
+        self,
+        series: list[dict[str, Any]],
+        aggregation: str,
+    ) -> list[dict[str, Any]]:
+        days: dict[str, list[float]] = {}
+        for item in series:
+            days.setdefault(item["date"], []).append(item["value"])
+
+        result = []
+        for day, values in sorted(days.items()):
+            if aggregation == "avg":
+                value = sum(values) / len(values)
+            elif aggregation == "min":
+                value = min(values)
+            elif aggregation == "max":
+                value = max(values)
+            elif aggregation == "latest":
+                value = values[-1]
+            else:
+                value = sum(values)
+            result.append({"date": day, "value": value})
+        return result
+
     def _aggregate_by_week(
         self,
-        series: list[dict],
+        series: list[dict[str, Any]],
         aggregation: str,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Aggregate daily series by week."""
         weeks = {}
 
@@ -109,6 +141,8 @@ class QueryService:
                 value = min(values)
             elif aggregation == "max":
                 value = max(values)
+            elif aggregation == "latest":
+                value = values[-1]
             else:
                 value = sum(values)
 
@@ -118,9 +152,9 @@ class QueryService:
 
     def _aggregate_by_month(
         self,
-        series: list[dict],
+        series: list[dict[str, Any]],
         aggregation: str,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Aggregate daily series by month."""
         months = {}
 
@@ -142,6 +176,8 @@ class QueryService:
                 value = min(values)
             elif aggregation == "max":
                 value = max(values)
+            elif aggregation == "latest":
+                value = values[-1]
             else:
                 value = sum(values)
 
@@ -216,7 +252,9 @@ class QueryService:
             workouts.append(
                 {
                     "workout_id": record["workout_id"],
+                    "local_date": record.get("local_date"),
                     "activity_type": record["activity_type"],
+                    "sport_category": record.get("sport_category"),
                     "start_at": record["start_at"],
                     "end_at": record["end_at"],
                     "duration_minutes": record["duration_minutes"],
@@ -227,10 +265,94 @@ class QueryService:
                     "avg_pace_sec_per_km": record.get("avg_pace_sec_per_km"),
                     "max_pace_sec_per_km": record.get("max_pace_sec_per_km"),
                     "total_steps": record.get("total_steps"),
+                    "extended_metrics": (
+                        json.loads(record["extended_metrics"])
+                        if record.get("extended_metrics")
+                        else {}
+                    ),
+                    "raw_payload": (
+                        json.loads(record["raw_payload"]) if record.get("raw_payload") else {}
+                    ),
                 }
             )
 
         return workouts
+
+    def summarize_workouts(
+        self, start_date: str, end_date: str, group_by: str = "activity_type"
+    ) -> dict[str, Any]:
+        workouts = self.get_workouts(start_date, end_date)
+        groups: dict[str, dict[str, Any]] = {}
+        for workout in workouts:
+            if group_by == "week":
+                workout_date = datetime.fromisoformat(
+                    str(workout.get("local_date") or workout["start_at"])
+                )
+                year, week, _ = workout_date.isocalendar()
+                key = f"{year}-W{week:02d}"
+            else:
+                key = str(workout["activity_type"])
+            group = groups.setdefault(
+                key,
+                {
+                    "workout_count": 0,
+                    "duration_minutes": 0,
+                    "distance_m": 0.0,
+                    "calories_kcal": 0.0,
+                },
+            )
+            group["workout_count"] += 1
+            group["duration_minutes"] += workout["duration_minutes"] or 0
+            group["distance_m"] += workout["distance_m"] or 0
+            group["calories_kcal"] += workout["calories_kcal"] or 0
+
+        totals = {
+            "workout_count": len(workouts),
+            "duration_minutes": sum(workout["duration_minutes"] or 0 for workout in workouts),
+            "distance_m": sum(workout["distance_m"] or 0 for workout in workouts),
+            "calories_kcal": sum(workout["calories_kcal"] or 0 for workout in workouts),
+        }
+        return {"start_date": start_date, "end_date": end_date, "totals": totals, "groups": groups}
+
+    def get_workout_records(
+        self, start_date: str, end_date: str, activity_type: str | None = None
+    ) -> dict[str, Any]:
+        workouts = self.get_workouts(
+            start_date,
+            end_date,
+            activity_types=[activity_type] if activity_type else None,
+        )
+        metrics = {
+            "longest_duration": "duration_minutes",
+            "longest_distance": "distance_m",
+            "most_calories": "calories_kcal",
+            "highest_avg_heart_rate": "avg_heart_rate_bpm",
+        }
+        records = {}
+        for label, field in metrics.items():
+            candidates = [workout for workout in workouts if workout.get(field) is not None]
+            if candidates:
+                winner = max(candidates, key=lambda workout: workout[field])
+                records[label] = {"value": winner[field], "workout": winner}
+        return {"start_date": start_date, "end_date": end_date, "records": records}
+
+    def compare_workout_periods(
+        self,
+        first_start_date: str,
+        first_end_date: str,
+        second_start_date: str,
+        second_end_date: str,
+    ) -> dict[str, Any]:
+        first = self.summarize_workouts(first_start_date, first_end_date)["totals"]
+        second = self.summarize_workouts(second_start_date, second_end_date)["totals"]
+        changes = {}
+        for metric in first:
+            delta = second[metric] - first[metric]
+            changes[metric] = {
+                "absolute": delta,
+                "percent": round(delta / first[metric] * 100, 1) if first[metric] else None,
+            }
+        return {"first_period": first, "second_period": second, "changes": changes}
 
     def get_body_measurements(
         self,
@@ -245,6 +367,7 @@ class QueryService:
         for record in records:
             measurement = {
                 "timestamp": record["timestamp"],
+                "local_date": record.get("local_date"),
                 "weight_kg": record["weight_kg"],
             }
 
@@ -266,7 +389,10 @@ class QueryService:
 
             # Filter metrics if specified
             if metrics:
-                filtered = {"timestamp": measurement["timestamp"]}
+                filtered = {
+                    "timestamp": measurement["timestamp"],
+                    "local_date": measurement["local_date"],
+                }
                 for metric in metrics:
                     if metric in measurement:
                         filtered[metric] = measurement[metric]

@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,10 +21,16 @@ jobs:
           pip install -e ".[dev]"
       - name: Ruff
         run: |
-          python -m ruff check src tests
-      - name: Pytest
+          python -m ruff check .
+      - name: Pytest with coverage
         run: |
-          pytest -q
+          python -m pytest -q --cov=mi_fitness_mcp --cov-report=term-missing --cov-report=xml
       - name: Build
         run: |
           python -m build
+      - name: Smoke test built wheel
+        run: |
+          python -m venv wheel-smoke
+          wheel-smoke/bin/python -m pip install --upgrade pip
+          wheel-smoke/bin/python -m pip install dist/*.whl
+          wheel-smoke/bin/mi-fitness-mcp --help
