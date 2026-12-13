@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- added sleep: `sync_data` accepts `sleep`, and `query_sleep` returns each night and nap with
+  bedtime, wake-up time and its time zone, minutes in bed, asleep and awake, minutes per stage,
+  and the app's sleep score. Sessions come from the raw `sleep` key of
+  `get_fitness_data_by_time`; the score comes from the `daily_report` rows of
+  `get_aggregated_fitness_data_by_time` and is attached to the day's longest session. A failed
+  score read leaves the sessions unscored rather than failing the sync. Rows marked deleted are
+  skipped, and overlapping copies of one night keep the staged, longer one
+- records uploaded late without `zone_name` take their time zone from `zone_offset`
+
 ## 0.1.0
 
 - initial standalone `mi-fitness-mcp` repository

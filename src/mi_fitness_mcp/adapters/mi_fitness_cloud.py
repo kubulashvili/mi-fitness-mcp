@@ -3,6 +3,7 @@ import base64
 import binascii
 import importlib
 import json
+import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime, timedelta
@@ -15,6 +16,7 @@ from ..models import (
     DailyActivity,
     HeartRateSample,
     SleepSession,
+    SleepStage,
     Workout,
 )
 from .base import DataAdapter
@@ -36,9 +38,19 @@ generate_signed_nonce = xiaomi_crypto.generate_signed_nonce
 rc4_crypt = xiaomi_crypto.rc4_crypt
 serialize_encrypted_form = xiaomi_crypto.serialize_encrypted_form
 
+logger = logging.getLogger(__name__)
+
 LOGIN_PREFIX = b"&&&START&&&"
+RAW_DATA_PATH = "/app/v1/data/get_fitness_data_by_time"
+DAILY_REPORT_PATH = "/app/v1/data/get_aggregated_fitness_data_by_time"
 KNOWN_REGIONS = ["ru", "cn", "de", "i2", "sg", "us"]
-IMPLEMENTED_DATA_TYPES = ("daily_activity", "body_measurements", "heart_rate", "workouts")
+IMPLEMENTED_DATA_TYPES = (
+    "daily_activity",
+    "body_measurements",
+    "heart_rate",
+    "workouts",
+    "sleep",
+)
 WORKOUT_METRIC_KEYS = (
     "avg_speed",
     "max_speed",
@@ -59,6 +71,12 @@ WORKOUT_METRIC_KEYS = (
     "hrm_aerobic_duration",
     "hrm_anaerobic_duration",
     "hrm_extreme_duration",
+)
+SLEEP_STAGE_FIELDS = (
+    ("deep", "sleep_deep_duration"),
+    ("light", "sleep_light_duration"),
+    ("rem", "sleep_rem_duration"),
+    ("awake", "sleep_awake_duration"),
 )
 
 
@@ -318,9 +336,38 @@ class MiFitnessCloudAdapter(DataAdapter):
         region: str | None = None,
         max_pages: int | None = None,
     ) -> list[dict[str, Any]]:
-        region_name = region or self.region
-        base_url = self._region_base_url(region_name)
         start_time, end_time = api_window(start_date, end_date, self.timezone)
+        return await self._fetch_data_list(
+            RAW_DATA_PATH,
+            {"start_time": start_time, "end_time": end_time, "key": key},
+            region,
+            max_pages,
+        )
+
+    async def _fetch_daily_report(
+        self, key: str, start_date: str, end_date: str
+    ) -> list[dict[str, Any]]:
+        """Read the app's daily summaries of a key.
+
+        Each row is stamped with the UTC midnight of the local day it stands for, so
+        the window spans UTC days, with one day of margin on each side.
+        """
+        first_day = date.fromisoformat(start_date) - timedelta(days=1)
+        last_day = date.fromisoformat(end_date) + timedelta(days=1)
+        start_time, end_time = api_window(first_day.isoformat(), last_day.isoformat(), "UTC")
+        return await self._fetch_data_list(
+            DAILY_REPORT_PATH,
+            {"start_time": start_time, "end_time": end_time, "key": key, "tag": "daily_report"},
+        )
+
+    async def _fetch_data_list(
+        self,
+        api_path: str,
+        query: dict[str, Any],
+        region: str | None = None,
+        max_pages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        base_url = self._region_base_url(region or self.region)
         page_limit = max_pages or self.max_pages
         next_key: str | None = None
         seen_cursors: set[str] = set()
@@ -329,15 +376,11 @@ class MiFitnessCloudAdapter(DataAdapter):
 
         while True:
             pages += 1
-            payload = {
-                "start_time": start_time,
-                "end_time": end_time,
-                "key": key,
-            }
+            payload = dict(query)
             if next_key:
                 payload["next_key"] = next_key
 
-            result = await self._request(base_url, "/app/v1/data/get_fitness_data_by_time", payload)
+            result = await self._request(base_url, api_path, payload)
             if not isinstance(result, dict):
                 raise ProtocolError("Mi Fitness pagination result must be an object")
             data_list = result.get("data_list", [])
@@ -497,6 +540,7 @@ class MiFitnessCloudAdapter(DataAdapter):
             "daily_activity": "steps",
             "heart_rate": "heart_rate",
             "body_measurements": "weight",
+            "sleep": "sleep",
         }
         for data_type, key in probes.items():
             try:
@@ -597,9 +641,92 @@ class MiFitnessCloudAdapter(DataAdapter):
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> AsyncIterator[SleepSession]:
-        """Sleep remains unavailable until Xiaomi's response shape is verified."""
-        if False:
+        if not self.is_connected() or not start_date or not end_date:
+            return
             yield
+
+        records = await self._fetch_key("sleep", start_date, end_date)
+        scores = await self._sleep_scores(start_date, end_date)
+        sessions = [
+            self._sleep_session(record, scores) for record in records if not record.get("deleted")
+        ]
+        for session in _without_same_night_copies(sessions):
+            yield session
+
+    def _sleep_session(
+        self, record: dict[str, Any], scores: dict[tuple[int, int], int]
+    ) -> SleepSession:
+        """One raw ``sleep`` record: a night, or a nap the band did not split into stages.
+
+        ``duration`` is the time asleep (deep + light + REM); the awake minutes come on
+        top of it, and the two together fill bedtime to wake-up.
+        """
+        payload = self._parse_value(record)
+        bedtime = int(payload["bedtime"])
+        wake_up_time = int(payload["wake_up_time"])
+        stages = [
+            SleepStage(stage=stage, minutes=int(payload[field]))
+            for stage, field in SLEEP_STAGE_FIELDS
+            if payload.get(field)
+        ]
+        sid = str(record.get("sid") or "unknown")
+        user_id = self.user_id or "unknown"
+        native_id = f"{sid}_{bedtime}"
+        return SleepSession(
+            id=f"mi_fitness_sleep_{user_id}_{native_id}",
+            provider="mi_fitness",
+            source_type="cloud_session",
+            source_record_id=f"{sid}:{bedtime}:{wake_up_time}",
+            user_id=user_id,
+            device_id=None if sid == "unknown" else sid,
+            timezone=self._record_zone(record),
+            collected_at=None,
+            sleep_id=native_id,
+            start_at=utc_instant(bedtime),
+            end_at=utc_instant(wake_up_time),
+            duration_minutes=max(0, (wake_up_time - bedtime) // 60),
+            time_asleep_minutes=int(payload.get("duration", 0)),
+            time_awake_minutes=int(payload.get("sleep_awake_duration", 0)),
+            sleep_score=scores.get((bedtime, wake_up_time)),
+            is_nap=not any(stage.stage != "awake" for stage in stages),
+            stages=stages,
+        )
+
+    def _record_zone(self, record: dict[str, Any]) -> str:
+        """The zone a record was made in.
+
+        Records uploaded late can lack ``zone_name`` but keep ``zone_offset``; a whole
+        hour offset becomes its fixed ``Etc/GMT`` zone, whose sign is inverted by IANA.
+        """
+        if record.get("zone_name"):
+            return str(record["zone_name"])
+        offset = record.get("zone_offset")
+        if offset is None or int(offset) % 3600:
+            return self.timezone
+        hours = int(offset) // 3600
+        return f"Etc/GMT{-hours:+d}" if hours else "UTC"
+
+    async def _sleep_scores(self, start_date: str, end_date: str) -> dict[tuple[int, int], int]:
+        """The app's sleep score of each day, keyed by the bedtime and wake-up time of
+        that day's longest session, which the score describes.
+
+        Sessions stay usable without it: a failed read leaves them unscored.
+        """
+        try:
+            reports = await self._fetch_daily_report("sleep", start_date, end_date)
+        except (ProtocolError, httpx.HTTPError):
+            logger.warning("Mi Fitness sleep scores could not be read; sessions stay unscored")
+            return {}
+        scores: dict[tuple[int, int], int] = {}
+        for report in reports:
+            summary = self._parse_value(report)
+            score = self._optional_int(summary.get("sleep_score"))
+            segments = summary.get("segment_details") or []
+            if score is None or not segments:
+                continue
+            main = max(segments, key=lambda segment: int(segment.get("duration", 0)))
+            scores[(int(main["bedtime"]), int(main["wake_up_time"]))] = score
+        return scores
 
     async def iter_workouts(
         self,
@@ -724,3 +851,21 @@ class MiFitnessCloudAdapter(DataAdapter):
     async def close(self) -> None:
         await self._close_client()
         self._connected = False
+
+
+def _without_same_night_copies(sessions: list[SleepSession]) -> list[SleepSession]:
+    """Sessions in start order, one per stretch of sleep.
+
+    The same night can arrive twice, from the band and from Xiaomi's health platform,
+    with slightly different times. Of overlapping sessions the staged one is kept,
+    then the one with more time asleep.
+    """
+    kept: list[SleepSession] = []
+    for session in sorted(sessions, key=lambda item: item.start_at):
+        if kept and session.start_at < kept[-1].end_at:
+            kept[-1] = max(
+                kept[-1], session, key=lambda item: (not item.is_nap, item.time_asleep_minutes)
+            )
+        else:
+            kept.append(session)
+    return kept

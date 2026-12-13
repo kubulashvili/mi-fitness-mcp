@@ -21,7 +21,8 @@
               "daily_activity",
               "heart_rate",
               "body_measurements",
-              "workouts"
+              "workouts",
+              "sleep"
             ]
           }
         },
@@ -168,6 +169,28 @@
           }
         },
         "latest_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ]
+    }
+  },
+  {
+    "name": "query_sleep",
+    "description": "Query sleep sessions: bedtime and wake-up (UTC, with the recording time zone), minutes in bed, asleep and awake, minutes per stage, the app's sleep score of the night, and whether it was a nap (sleep the band did not split into stages)",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "type": "string"
+        },
+        "end_date": {
+          "type": "string"
+        },
+        "include_naps": {
           "type": "boolean"
         }
       },
