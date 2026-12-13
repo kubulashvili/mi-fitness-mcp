@@ -204,11 +204,12 @@ class QueryService:
                 "sleep_id": record["sleep_id"],
                 "start_at": record["start_at"],
                 "end_at": record["end_at"],
+                "timezone": record["timezone"],
                 "duration_minutes": record["duration_minutes"],
                 "time_asleep_minutes": record["time_asleep_minutes"],
                 "time_awake_minutes": record["time_awake_minutes"],
                 "sleep_score": record.get("sleep_score"),
-                "is_nap": record.get("is_nap", False),
+                "is_nap": bool(record.get("is_nap")),
             }
 
             # Parse stages if available

@@ -1,7 +1,14 @@
 from datetime import datetime
 from typing import Any, cast
 
-from mi_fitness_mcp.models import BodyMeasurement, DailyActivity, HeartRateSample, Workout
+from mi_fitness_mcp.models import (
+    BodyMeasurement,
+    DailyActivity,
+    HeartRateSample,
+    SleepSession,
+    SleepStage,
+    Workout,
+)
 from mi_fitness_mcp.services.query_service import QueryService
 from mi_fitness_mcp.storage import Database
 
@@ -332,3 +339,31 @@ def test_database_applies_busy_timeout(tmp_path):
         configured_timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
 
     assert configured_timeout == 1234
+
+
+def test_sleep_sessions_carry_their_time_zone_stages_and_nap_flag(tmp_path):
+    db = Database(tmp_path / "sleep.db")
+    db.upsert_sleep_session(
+        SleepSession(
+            id="sleep-1",
+            provider="mi_fitness",
+            source_type="cloud_session",
+            user_id="u1",
+            timezone="Europe/Tallinn",
+            sleep_id="device-1_1735682400",
+            start_at=datetime(2024, 12, 31, 22, 0),
+            end_at=datetime(2025, 1, 1, 6, 32),
+            duration_minutes=512,
+            time_asleep_minutes=500,
+            time_awake_minutes=12,
+            sleep_score=89,
+            stages=[SleepStage(stage="deep", minutes=140)],
+        )
+    )
+
+    (session,) = QueryService(db, "u1").get_sleep_sessions("2024-12-31", "2024-12-31")
+
+    assert session["timezone"] == "Europe/Tallinn"
+    assert session["stages"] == [{"stage": "deep", "minutes": 140}]
+    assert session["is_nap"] is False
+    assert session["sleep_score"] == 89

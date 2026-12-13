@@ -2,10 +2,12 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from mi_fitness_mcp.adapters.mi_fitness_cloud import MiFitnessCloudAdapter
+from mi_fitness_mcp.errors import ProtocolError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -174,6 +176,159 @@ async def test_iter_workouts_parses_official_fixture_with_rich_metrics(monkeypat
     assert workout.raw_payload == fixture["sport_records"][0]
 
 
+def _sleep_adapter(monkeypatch, sleep_rows, report_rows):
+    adapter = MiFitnessCloudAdapter(user_id="u1", pass_token="p1")
+    adapter._connected = True
+    adapter._client = cast(Any, object())
+
+    async def fake_fetch(key, start_date, end_date, region=None, max_pages=None):
+        assert key == "sleep"
+        return sleep_rows
+
+    async def fake_report(key, start_date, end_date):
+        assert key == "sleep"
+        if isinstance(report_rows, Exception):
+            raise report_rows
+        return report_rows
+
+    monkeypatch.setattr(adapter, "_fetch_key", fake_fetch)
+    monkeypatch.setattr(adapter, "_fetch_daily_report", fake_report)
+    return adapter
+
+
+def _sleep_fixture():
+    return json.loads((FIXTURES / "xiaomi_sleep_records.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_iter_sleep_sessions_parses_night_and_nap_from_fixture(monkeypatch):
+    fixture = _sleep_fixture()
+    adapter = _sleep_adapter(monkeypatch, fixture["sleep"], fixture["daily_report"])
+
+    night, nap = await _collect(adapter.iter_sleep_sessions("2025-01-01", "2025-01-01"))
+
+    assert night.start_at == datetime(2024, 12, 31, 22, 0, tzinfo=UTC)
+    assert night.end_at == datetime(2025, 1, 1, 6, 32, tzinfo=UTC)
+    assert night.timezone == "Europe/Tallinn"
+    assert night.device_id == "device-1"
+    assert night.duration_minutes == 512
+    assert night.time_asleep_minutes == 500
+    assert night.time_awake_minutes == 12
+    assert [(stage.stage, stage.minutes) for stage in night.stages] == [
+        ("deep", 140),
+        ("light", 235),
+        ("rem", 125),
+        ("awake", 12),
+    ]
+    assert night.is_nap is False
+    assert night.sleep_score == 89
+
+    assert nap.start_at == datetime(2025, 1, 1, 15, 0, tzinfo=UTC)
+    assert nap.duration_minutes == 39
+    assert nap.time_asleep_minutes == 39
+    assert nap.time_awake_minutes == 0
+    assert nap.stages == []
+    assert nap.is_nap is True
+    assert nap.sleep_score is None
+    assert night.sleep_id != nap.sleep_id
+
+
+@pytest.mark.asyncio
+async def test_iter_sleep_sessions_skips_deleted_rows_and_same_night_copies(monkeypatch):
+    fixture = _sleep_fixture()
+    night = fixture["sleep"][0]
+    value = json.loads(night["value"])
+    unstaged_copy = {
+        **night,
+        "sid": "hlth.gen-1",
+        "value": json.dumps(
+            {
+                **value,
+                "bedtime": value["bedtime"] + 600,
+                "duration": value["duration"] + 30,
+                "sleep_deep_duration": 0,
+                "sleep_light_duration": 0,
+                "sleep_rem_duration": 0,
+                "items": [],
+            }
+        ),
+    }
+    deleted = {**fixture["sleep"][1], "deleted": True}
+    # the copy is longer, so only its missing stages can rule it out
+    adapter = _sleep_adapter(monkeypatch, [unstaged_copy, night, deleted], [])
+
+    sessions = await _collect(adapter.iter_sleep_sessions("2025-01-01", "2025-01-01"))
+
+    assert [(session.device_id, session.is_nap) for session in sessions] == [("device-1", False)]
+
+
+@pytest.mark.asyncio
+async def test_iter_sleep_sessions_counts_unstaged_sleep_with_awake_minutes_as_nap(monkeypatch):
+    nap = _sleep_fixture()["sleep"][1]
+    restless_nap = {
+        **nap,
+        "value": json.dumps({**json.loads(nap["value"]), "sleep_awake_duration": 3}),
+    }
+    adapter = _sleep_adapter(monkeypatch, [restless_nap], [])
+
+    (session,) = await _collect(adapter.iter_sleep_sessions("2025-01-01", "2025-01-01"))
+
+    assert [(stage.stage, stage.minutes) for stage in session.stages] == [("awake", 3)]
+    assert session.is_nap is True
+
+
+@pytest.mark.asyncio
+async def test_iter_sleep_sessions_reads_zone_from_offset_when_name_is_missing(monkeypatch):
+    fixture = _sleep_fixture()
+    night = {key: value for key, value in fixture["sleep"][0].items() if key != "zone_name"}
+    late_upload = {**night, "zone_offset": 10800}
+    adapter = _sleep_adapter(monkeypatch, [late_upload], [])
+
+    (session,) = await _collect(adapter.iter_sleep_sessions("2025-01-01", "2025-01-01"))
+
+    assert session.timezone == "Etc/GMT-3"
+    assert session.start_at.astimezone(ZoneInfo(session.timezone)).hour == 1
+
+
+@pytest.mark.asyncio
+async def test_iter_sleep_sessions_keeps_sessions_when_daily_report_fails(monkeypatch):
+    fixture = _sleep_fixture()
+    adapter = _sleep_adapter(
+        monkeypatch, fixture["sleep"], ProtocolError("Mi Fitness request failed")
+    )
+
+    sessions = await _collect(adapter.iter_sleep_sessions("2025-01-01", "2025-01-01"))
+
+    assert [session.sleep_score for session in sessions] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_fetch_daily_report_reads_aggregated_rows_over_utc_days(monkeypatch):
+    adapter = cast(Any, MiFitnessCloudAdapter)(
+        user_id="u1", pass_token="p1", timezone="America/New_York"
+    )
+    captured = []
+
+    async def fake_request(base_url, api_path, payload):
+        captured.append((api_path, payload))
+        return {"data_list": [{"time": 1}], "has_more": False}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+
+    assert await adapter._fetch_daily_report("sleep", "2025-03-09", "2025-03-09") == [{"time": 1}]
+    assert captured == [
+        (
+            "/app/v1/data/get_aggregated_fitness_data_by_time",
+            {
+                "start_time": int(datetime(2025, 3, 8, tzinfo=UTC).timestamp()),
+                "end_time": int(datetime(2025, 3, 11, tzinfo=UTC).timestamp()),
+                "key": "sleep",
+                "tag": "daily_report",
+            },
+        )
+    ]
+
+
 @pytest.mark.asyncio
 async def test_iter_workouts_assigns_local_date_from_record_offset(monkeypatch):
     adapter = MiFitnessCloudAdapter(
@@ -320,17 +475,20 @@ async def test_discovery_uses_rolling_dates_and_one_page_per_probe(monkeypatch):
         "body_measurements",
         "heart_rate",
         "workouts",
+        "sleep",
     ]
     assert calls == [
         ("steps", "2026-05-23", "2026-07-22", "ru", 1),
         ("heart_rate", "2026-05-23", "2026-07-22", "ru", 1),
         ("weight", "2026-05-23", "2026-07-22", "ru", 1),
+        ("sleep", "2026-05-23", "2026-07-22", "ru", 1),
     ]
     assert cast(Any, adapter).get_data_type_coverage() == {
         "daily_activity": False,
         "body_measurements": False,
         "heart_rate": False,
         "workouts": False,
+        "sleep": False,
     }
 
 

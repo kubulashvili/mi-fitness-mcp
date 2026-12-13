@@ -24,7 +24,7 @@ from mi_fitness_mcp.runtime import RuntimeContext, create_runtime
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-SYNC_DATA_TYPES = ["daily_activity", "heart_rate", "body_measurements", "workouts"]
+SYNC_DATA_TYPES = ["daily_activity", "heart_rate", "body_measurements", "workouts", "sleep"]
 
 app = Server("mi-fitness-mcp")
 
@@ -170,6 +170,27 @@ TOOL_REGISTRY: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         tool=Tool(
+            name="query_sleep",
+            description=(
+                "Query sleep sessions: bedtime and wake-up (UTC, with the recording time "
+                "zone), minutes in bed, asleep and awake, minutes per stage, the app's "
+                "sleep score of the night, and whether it was a nap (sleep the band did "
+                "not split into stages)"
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"},
+                    "include_naps": {"type": "boolean"},
+                },
+                "required": ["start_date", "end_date"],
+            },
+        ),
+        handler=lambda arguments: _handle_query_sleep(arguments),
+    ),
+    ToolDefinition(
+        tool=Tool(
             name="query_workouts",
             description="Query official Xiaomi workout sessions",
             inputSchema={
@@ -301,7 +322,7 @@ async def _handle_get_connection_status() -> dict[str, Any]:
     last_sync = None
     available_types = []
     user_id = current_adapter.get_user_id() if current_adapter else "unknown"
-    for data_type in ["daily_activity", "heart_rate", "body_measurements", "workouts"]:
+    for data_type in SYNC_DATA_TYPES:
         state = cast(Any, current_runtime.db).get_sync_state(
             data_type, "mi_fitness", user_id or "unknown"
         )
@@ -462,6 +483,21 @@ async def _handle_query_body_measurements(arguments: dict[str, Any]) -> dict[str
         measurements = [measurements[-1]]
     return QueryResponse(
         status="ok", source="cache", data={"measurements": measurements, "count": len(measurements)}
+    ).model_dump()
+
+
+async def _handle_query_sleep(arguments: dict[str, Any]) -> dict[str, Any]:
+    if not runtime:
+        return {"status": "error", "error": "Query service not initialized"}
+    query_service = runtime.query_service
+    _validate_date_range(arguments["start_date"], arguments["end_date"])
+    sessions = query_service.get_sleep_sessions(
+        start_date=arguments["start_date"],
+        end_date=arguments["end_date"],
+        include_naps=arguments.get("include_naps", True),
+    )
+    return QueryResponse(
+        status="ok", source="cache", data={"sessions": sessions, "count": len(sessions)}
     ).model_dump()
 
 

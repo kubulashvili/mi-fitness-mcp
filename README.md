@@ -26,11 +26,11 @@ Confirmed with the current cloud flow:
 - official Xiaomi workout sessions
   - sport/category, duration, distance, calories, pace, cadence, speed, elevation
   - heart-rate zones, training effect/load, recovery time, VO2 max when supplied
-
-Not yet supported:
-
-- sleep. The available endpoint and payload contract have not been confirmed, so sleep is
-  intentionally not advertised or synchronized yet.
+- sleep
+  - bedtime and wake-up time, with the time zone the band recorded them in
+  - minutes in bed, asleep, and awake, and minutes per stage (deep, light, REM, awake)
+  - the app's daily sleep score, on the night it describes
+  - naps: sleep the band records without stages
 
 ## Install
 
@@ -112,6 +112,7 @@ Example `Claude Desktop` config:
 - `Summarize workout volume by sport or ISO week`
 - `Compare this month's workout totals with last month`
 - `What were my longest-distance and fastest-pace workout records?`
+- `How did I sleep this week, and how much of it was deep sleep?`
 - `Sync my latest Mi Fitness data`
 
 ## MCP tools
@@ -123,6 +124,7 @@ Example `Claude Desktop` config:
 - `query_metric_series`
 - `query_heart_rate`
 - `query_body_measurements`
+- `query_sleep`
 - `query_workouts`
 - `summarize_workouts`
 - `get_workout_records`

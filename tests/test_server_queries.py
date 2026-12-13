@@ -149,7 +149,43 @@ async def test_sync_data_schema_enumerates_supported_types():
     item_schema = tools["sync_data"].inputSchema["properties"]["data_types"]["items"]
 
     assert item_schema["enum"] == server.SYNC_DATA_TYPES
-    assert "sleep" not in item_schema["enum"]
+    assert "sleep" in item_schema["enum"]
+
+
+class _SleepQueryService:
+    def __init__(self):
+        self.calls: list[dict[str, Any]] = []
+
+    def get_sleep_sessions(self, **kwargs):
+        self.calls.append(kwargs)
+        return [{"sleep_id": "s1"}]
+
+
+@pytest.mark.asyncio
+async def test_query_sleep_passes_range_and_nap_choice(monkeypatch):
+    query_service = _SleepQueryService()
+    monkeypatch.setattr(server, "runtime", cast(Any, SimpleNamespace(query_service=query_service)))
+
+    result = await _call_tool(
+        "query_sleep",
+        {"start_date": "2025-01-01", "end_date": "2025-01-07", "include_naps": False},
+    )
+
+    assert result.isError is False
+    assert _tool_payload(result)["data"] == {"sessions": [{"sleep_id": "s1"}], "count": 1}
+    assert query_service.calls == [
+        {"start_date": "2025-01-01", "end_date": "2025-01-07", "include_naps": False}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_query_sleep_includes_naps_by_default(monkeypatch):
+    query_service = _SleepQueryService()
+    monkeypatch.setattr(server, "runtime", cast(Any, SimpleNamespace(query_service=query_service)))
+
+    await _call_tool("query_sleep", {"start_date": "2025-01-01", "end_date": "2025-01-07"})
+
+    assert query_service.calls[0]["include_naps"] is True
 
 
 @pytest.mark.asyncio

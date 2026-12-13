@@ -1,0 +1,36 @@
+{
+  "sleep": [
+    {
+      "sid": "device-1",
+      "key": "sleep",
+      "time": 1735713120,
+      "zone_offset": 7200,
+      "zone_name": "Europe/Tallinn",
+      "update_time": 1735716720,
+      "value": "{\"avg_hr\": 52, \"bedtime\": 1735682400, \"sleep_deep_duration\": 140, \"device_bedtime\": 1735682400, \"device_wake_up_time\": 1735713120, \"is_uncomplete\": false, \"sleep_light_duration\": 235, \"max_hr\": 80, \"min_hr\": 44, \"protoTime\": 1735713120, \"sleep_rem_duration\": 125, \"duration\": 500, \"items\": [{\"start_time\": 1735682400, \"end_time\": 1735686000, \"state\": 3}, {\"start_time\": 1735686000, \"end_time\": 1735694400, \"state\": 2}, {\"start_time\": 1735694400, \"end_time\": 1735701900, \"state\": 4}, {\"start_time\": 1735701900, \"end_time\": 1735702620, \"state\": 5}, {\"start_time\": 1735702620, \"end_time\": 1735713120, \"state\": 3}], \"sleep_algorithm_version\": 0, \"timezone\": 8, \"version\": 4, \"awake_count\": 1, \"sleep_awake_duration\": 12, \"wake_up_time\": 1735713120}"
+    },
+    {
+      "sid": "device-1",
+      "key": "sleep",
+      "time": 1735745940,
+      "zone_offset": 7200,
+      "zone_name": "Europe/Tallinn",
+      "update_time": 1735749540,
+      "value": "{\"avg_hr\": 60, \"bedtime\": 1735743600, \"sleep_deep_duration\": 0, \"duration\": 39, \"sleep_light_duration\": 0, \"max_hr\": 70, \"min_hr\": 55, \"sleep_rem_duration\": 0, \"timezone\": 8, \"awake_count\": 0, \"sleep_awake_duration\": 0, \"wake_up_time\": 1735745940}"
+    }
+  ],
+  "daily_report": [
+    {
+      "sid": "device-1",
+      "tag": "daily_report",
+      "key": "sleep",
+      "time": 1735689600,
+      "update_time": 1735749540,
+      "watermark": 1,
+      "source_sid_list": [
+        "device-1"
+      ],
+      "value": "{\"avg_hr\": 53, \"avg_spo2\": 0, \"day_sleep_evaluation\": 1, \"long_sleep_evaluation\": 3, \"segment_details\": [{\"avg_hr\": 60, \"bedtime\": 1735743600, \"sleep_deep_duration\": 0, \"duration\": 39, \"sleep_light_duration\": 0, \"max_hr\": 70, \"min_hr\": 55, \"sleep_rem_duration\": 0, \"timezone\": 8, \"awake_count\": 0, \"sleep_awake_duration\": 0, \"wake_up_time\": 1735745940}, {\"avg_hr\": 52, \"bedtime\": 1735682400, \"sleep_deep_duration\": 140, \"duration\": 500, \"sleep_light_duration\": 235, \"max_hr\": 80, \"min_hr\": 44, \"sleep_rem_duration\": 125, \"timezone\": 8, \"awake_count\": 1, \"sleep_awake_duration\": 12, \"wake_up_time\": 1735713120}], \"max_hr\": 80, \"min_hr\": 44, \"sleep_awake_duration\": 12, \"sleep_deep_duration\": 140, \"sleep_light_duration\": 235, \"sleep_rem_duration\": 125, \"sleep_score\": 89, \"sleep_stage\": 4, \"total_duration\": 539}"
+    }
+  ]
+}
